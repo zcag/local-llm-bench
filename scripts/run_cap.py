@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capability run on a Mac: real Claude Code against one model on a local Rapid-MLX server.
+"""Capability run: real Claude Code against one model, on a local Rapid-MLX server or any Anthropic-API server (--server).
 
 Same 10 polyglot tasks and suffix as L2 (bench/run_l2.py), test-blind, 900 s cap, plus an MCP task.
 Appends one JSON line per task to --out. Usage: run_cap.py MODEL --tasks DIR --out FILE
@@ -7,6 +7,8 @@ Appends one JSON line per task to --out. Usage: run_cap.py MODEL --tasks DIR --o
 import argparse, json, os, re, shutil, signal, subprocess, tempfile, time, urllib.request
 
 PORT = 8102
+SERVER = f"http://127.0.0.1:{PORT}"
+TOKEN = "local"
 TASK_LIMIT = 10
 TASK_TIMEOUT = 900
 EXTRA_CLAUDE_ARGS = []
@@ -14,7 +16,6 @@ STREAM_FILE = None
 SUFFIX = ("\n\n---\nImplement the solution by editing {files} in the current "
           "working directory. Edit the file(s) directly; do not create new files.")
 CODING_TOOLS = "Read,Write,Edit,Glob,Grep,Bash(python3 *),Bash(pytest *),Bash(ls *),Bash(cat *)"
-MCP_REPO = os.path.expanduser("~/proj/reviewaudit")
 MCP_PROMPT = ("Read only, change nothing. Do each step as its own separate tool call, in order, waiting for each "
               "result. Step 1: call the atc MCP status tool. Step 2: run git log -1 --oneline with Bash. Step 3: read "
               "the first 3 lines of README.md. Step 4: call the openwa MCP tool SessionFindAll. Then reply with one "
@@ -23,7 +24,7 @@ MCP_TOOLS = "mcp__atc__status,mcp__openwa__SessionFindAll,Read,Bash(git log *)"
 
 
 def settings(model):
-    env = {"ANTHROPIC_BASE_URL": f"http://127.0.0.1:{PORT}", "ANTHROPIC_AUTH_TOKEN": "local",
+    env = {"ANTHROPIC_BASE_URL": SERVER, "ANTHROPIC_AUTH_TOKEN": TOKEN,
            "ANTHROPIC_DEFAULT_OPUS_MODEL": model, "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "not-served", "ANTHROPIC_SMALL_FAST_MODEL": "not-served",
            "CLAUDE_CODE_SUBAGENT_MODEL": model,
@@ -34,6 +35,8 @@ def settings(model):
 
 
 def wait_for_power():
+    if not shutil.which("pmset"):
+        return None
     while True:
         out = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True).stdout
         pct = int(re.search(r"(\d+)%", out).group(1)) if re.search(r"(\d+)%", out) else 100
@@ -106,9 +109,9 @@ def coding_task(model, task, tasks_dir, out):
     return row
 
 
-def mcp_task(model):
-    head = subprocess.run(["git", "log", "-1", "--format=%h"], cwd=MCP_REPO, capture_output=True, text=True).stdout.strip()
-    row = run_claude(model, MCP_PROMPT, MCP_REPO, MCP_TOOLS, TASK_TIMEOUT, mcp=True)
+def mcp_task(model, repo):
+    head = subprocess.run(["git", "log", "-1", "--format=%h"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    row = run_claude(model, MCP_PROMPT, repo, MCP_TOOLS, TASK_TIMEOUT, mcp=True)
     calls = row["tool_calls"]
     checks = {"atc": "mcp__atc__status" in calls, "openwa": "mcp__openwa__SessionFindAll" in calls,
               "bash": "Bash" in calls, "read": "Read" in calls, "hash_in_reply": bool(head) and head in row["result"]}
@@ -132,6 +135,28 @@ def require_free_memory(min_free_pct=60):
         raise SystemExit(f"refusing to start: model servers holding memory {loaded}, {free}% free")
 
 
+def start_server(args, slug):
+    limit = [] if args.no_prompt_limit else ["--max-prompt-tokens", "80000"]
+    if args.kv_bytes_per_token:
+        limit += ["--metal-cap-kv-bytes-per-token", args.kv_bytes_per_token]
+    logpath = f"/tmp/cap-{slug}.log"
+    require_free_memory()
+    server = subprocess.Popen(["rapid-mlx", "--no-banner", "--no-telemetry", "--disable-version-check", "serve", args.model,
+                               "--port", str(PORT), "--cache-memory-mb", "8192", *limit, *args.server_arg],
+                              stdout=open(logpath, "w"), stderr=subprocess.STDOUT, start_new_session=True,
+                              env={**os.environ, "RAPID_MLX_PREFIX_CACHE_SHUTDOWN_BUDGET": "60"})
+    for _ in range(1800):
+        if server.poll() is not None:
+            raise SystemExit(f"server exited, see {logpath}")
+        try:
+            urllib.request.urlopen(f"{SERVER}/v1/models", timeout=2)
+            return server
+        except OSError:
+            time.sleep(2)
+    stop(server)
+    raise SystemExit("server never came up")
+
+
 def stop(server):
     os.killpg(server.pid, signal.SIGTERM)
     try:
@@ -146,7 +171,7 @@ def stop(server):
 
 
 def main():
-    global EXTRA_CLAUDE_ARGS, STREAM_FILE, TASK_TIMEOUT
+    global EXTRA_CLAUDE_ARGS, STREAM_FILE, TASK_TIMEOUT, SERVER, TOKEN
     ap = argparse.ArgumentParser()
     ap.add_argument("model")
     ap.add_argument("--tasks", required=True)
@@ -159,31 +184,18 @@ def main():
     ap.add_argument("--task-timeout", type=int, default=TASK_TIMEOUT)
     ap.add_argument("--claude-arg", action="append", default=[], help="repeatable, write as --claude-arg=--flag")
     ap.add_argument("--server-arg", action="append", default=[], help="repeatable, write as --server-arg=--flag")
+    ap.add_argument("--server", help="use this running Anthropic-API server instead of starting Rapid-MLX")
+    ap.add_argument("--token", default=TOKEN, help="API key for --server")
+    ap.add_argument("--mcp-repo", default=os.path.expanduser("~/proj/reviewaudit"), help="git repo the MCP task reads")
     args = ap.parse_args()
     TASK_TIMEOUT = args.task_timeout
     EXTRA_CLAUDE_ARGS = (["--effort", args.effort] if args.effort else []) + (["--disallowedTools", "WebFetch,WebSearch"] if args.no_web else []) + args.claude_arg
     name = args.label or args.model
     slug = re.sub(r"[^A-Za-z0-9._-]", "_", name)
     STREAM_FILE = os.path.join(os.path.dirname(os.path.abspath(args.out)), f"stream-{slug}.jsonl")
-    limit = [] if args.no_prompt_limit else ["--max-prompt-tokens", "80000"]
-    if args.kv_bytes_per_token:
-        limit += ["--metal-cap-kv-bytes-per-token", args.kv_bytes_per_token]
-    limit += args.server_arg
-    logpath = f"/tmp/cap-{slug}.log"
-    require_free_memory()
-    server = subprocess.Popen(["rapid-mlx", "--no-banner", "--no-telemetry", "--disable-version-check", "serve", args.model,
-                               "--port", str(PORT), "--cache-memory-mb", "8192", *limit],
-                              stdout=open(logpath, "w"), stderr=subprocess.STDOUT, start_new_session=True,
-                              env={**os.environ, "RAPID_MLX_PREFIX_CACHE_SHUTDOWN_BUDGET": "60"})
+    SERVER, TOKEN = args.server or SERVER, args.token
+    server = None if args.server else start_server(args, slug)
     try:
-        for _ in range(1800):
-            if server.poll() is not None:
-                raise SystemExit(f"server exited, see {logpath}")
-            try:
-                urllib.request.urlopen(f"http://127.0.0.1:{PORT}/v1/models", timeout=2)
-                break
-            except OSError:
-                time.sleep(2)
         tasks = sorted(d for d in os.listdir(args.tasks) if os.path.isdir(os.path.join(args.tasks, d)))[:TASK_LIMIT]
         done = set()
         if os.path.exists(args.out):
@@ -194,7 +206,7 @@ def main():
                 if task in done:
                     continue
                 battery = wait_for_power()
-                row = mcp_task(args.model) if task == "mcp" else coding_task(args.model, task, args.tasks, out)
+                row = mcp_task(args.model, args.mcp_repo) if task == "mcp" else coding_task(args.model, task, args.tasks, out)
                 if row["result"].strip().startswith("API Error"):
                     raise SystemExit(f"invalid run, {task}: {row['result'][:200]}")
                 row.update(model=name, battery=battery, at=time.strftime("%H:%M:%S"))
@@ -202,7 +214,8 @@ def main():
                 out.flush()
                 print(row["task"], "PASS" if row["passed"] else "fail", row["seconds"], "s", flush=True)
     finally:
-        stop(server)
+        if server:
+            stop(server)
 
 
 if __name__ == "__main__":
