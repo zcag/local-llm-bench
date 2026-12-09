@@ -11,6 +11,7 @@ SERVER = f"http://127.0.0.1:{PORT}"
 TOKEN = "local"
 TASK_LIMIT = 10
 TASK_TIMEOUT = 900
+COMPACT_WINDOW = 70000
 EXTRA_CLAUDE_ARGS = []
 STREAM_FILE = None
 SUFFIX = ("\n\n---\nImplement the solution by editing {files} in the current "
@@ -29,7 +30,7 @@ def settings(model):
            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "not-served", "ANTHROPIC_SMALL_FAST_MODEL": "not-served",
            "CLAUDE_CODE_SUBAGENT_MODEL": model,
            "CLAUDE_CODE_ATTRIBUTION_HEADER": "0", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-           "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "16384", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "70000",
+           "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "16384", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(COMPACT_WINDOW),
            "ENABLE_TOOL_SEARCH": "false"}
     return json.dumps({"env": env, "permissions": {"defaultMode": "default"}})
 
@@ -171,7 +172,7 @@ def stop(server):
 
 
 def main():
-    global EXTRA_CLAUDE_ARGS, STREAM_FILE, TASK_TIMEOUT, SERVER, TOKEN
+    global EXTRA_CLAUDE_ARGS, STREAM_FILE, TASK_TIMEOUT, SERVER, TOKEN, COMPACT_WINDOW
     ap = argparse.ArgumentParser()
     ap.add_argument("model")
     ap.add_argument("--tasks", required=True)
@@ -186,9 +187,11 @@ def main():
     ap.add_argument("--server-arg", action="append", default=[], help="repeatable, write as --server-arg=--flag")
     ap.add_argument("--server", help="use this running Anthropic-API server instead of starting Rapid-MLX")
     ap.add_argument("--token", default=TOKEN, help="API key for --server")
+    ap.add_argument("--compact-window", type=int, default=COMPACT_WINDOW, help="CLAUDE_CODE_AUTO_COMPACT_WINDOW; must exceed the starting prompt")
+    ap.add_argument("--limit", type=int, default=TASK_LIMIT, help="coding tasks to run; 0 runs only the MCP task")
     ap.add_argument("--mcp-repo", default=os.path.expanduser("~/proj/reviewaudit"), help="git repo the MCP task reads")
     args = ap.parse_args()
-    TASK_TIMEOUT = args.task_timeout
+    TASK_TIMEOUT, COMPACT_WINDOW = args.task_timeout, args.compact_window
     EXTRA_CLAUDE_ARGS = (["--effort", args.effort] if args.effort else []) + (["--disallowedTools", "WebFetch,WebSearch"] if args.no_web else []) + args.claude_arg
     name = args.label or args.model
     slug = re.sub(r"[^A-Za-z0-9._-]", "_", name)
@@ -196,7 +199,7 @@ def main():
     SERVER, TOKEN = args.server or SERVER, args.token
     server = None if args.server else start_server(args, slug)
     try:
-        tasks = sorted(d for d in os.listdir(args.tasks) if os.path.isdir(os.path.join(args.tasks, d)))[:TASK_LIMIT]
+        tasks = sorted(d for d in os.listdir(args.tasks) if os.path.isdir(os.path.join(args.tasks, d)))[:args.limit]
         done = set()
         if os.path.exists(args.out):
             rows = [json.loads(line) for line in open(args.out)]

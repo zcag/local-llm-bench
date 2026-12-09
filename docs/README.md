@@ -14,6 +14,8 @@ the [tela blog](https://tela.cagdas.io/spaces/10/pages/229/benchmarking-a-whole-
 - **[reproduce.md](reproduce.md)** — run it on your own Apple Silicon box.
 - **[claude-code-m5max.md](claude-code-m5max.md)**: November 2026 follow-up, local models inside real
   Claude Code on a 36 GB M5 Max: standings, where the time goes, the cache settings that matter.
+- **[claude-code-qwen4.md](claude-code-qwen4.md)**: December 2026, Qwen4-35B-A3B in the same test: 59% of hidden
+  tests against November's best 39%, in less than half the time, plus the memory settings it needs.
 - Per-layer detail lives in [`../FINDINGS.md`](../FINDINGS.md) (results),
   [`../CONFIG.md`](../CONFIG.md) (the config ledger), and [`../FIXES.md`](../FIXES.md)
   (audit findings + fix status).

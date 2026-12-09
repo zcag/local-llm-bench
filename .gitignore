@@ -5,3 +5,4 @@ __pycache__/
 tasks/polyglot/
 results/*.bak
 results/runs.jsonl.pre-*
+results/stream-*.jsonl
