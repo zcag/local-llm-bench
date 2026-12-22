@@ -16,6 +16,8 @@ the [tela blog](https://tela.cagdas.io/spaces/10/pages/229/benchmarking-a-whole-
   Claude Code on a 36 GB M5 Max: standings, where the time goes, the cache settings that matter.
 - **[claude-code-qwen4.md](claude-code-qwen4.md)**: December 2026, Qwen4-35B-A3B in the same test: 59% of hidden
   tests against November's best 39%, in less than half the time, plus the memory settings it needs.
+- **[claude-code-glimmer.md](claude-code-glimmer.md)**: December 2026, Muse Glimmer 1.5 30B (dense), stopped
+  early: right on every probe, but ~117 tok/s prompt reading makes each Claude Code step several times slower.
 - Per-layer detail lives in [`../FINDINGS.md`](../FINDINGS.md) (results),
   [`../CONFIG.md`](../CONFIG.md) (the config ledger), and [`../FIXES.md`](../FIXES.md)
   (audit findings + fix status).
